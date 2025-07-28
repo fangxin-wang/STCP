@@ -12,6 +12,7 @@ import torch.nn.functional as F
 
 from sklearn.linear_model import LinearRegression
 from scipy.optimize import minimize, least_squares
+from sklearn.neighbors import NearestNeighbors
 # from data.gen_syn_graph_tailup import opt_objective, build_spatial_covariance
 
 
@@ -576,6 +577,19 @@ def read_npz(path):
     data = loaded_data['array']
     return data
 
+
+def get_rank_approx(A, r = None):
+    if r is not None:
+        # Rank r approximation
+        u, s, v = np.linalg.svd(A, full_matrices=False)
+        Ur = u[:, :r]; Sr = np.diag(s[:r]); Vr = v[:r, :]
+        Ar = np.dot(Ur, np.dot(Sr, Vr))
+        S_inv = np.diag(1 / s[:r])
+        Ar_pseudo_inverse = np.dot(Vr.T, np.dot(S_inv, Ur.T))
+    else:
+        Ar = A; Ar_pseudo_inverse = np.linalg.inv(A)
+    return Ar, Ar_pseudo_inverse
+
 def PCP_ellip_nonlinear(model, data_loader,alpha,args):
     """
     Use ANY prediction model instead of linear regressor.
@@ -616,99 +630,135 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
 
     T_val = int( len(y_true) * args.val_ratio/ (args.val_ratio + args.test_ratio) )
     T_test = int ( len(y_true) * args.test_ratio / (args.val_ratio + args.test_ratio) )
-    print('T_val',T_val,'T_test',T_test)
+    # print('T_val',T_val,'T_test',T_test)
 
     alphatlist=[]
     adaptErrSeq =torch.zeros((T_test - args.tinit))
     alphat = alpha
     eff_l = []
-    print('test:',  T_test - args.tinit )
+    # print('test:',  T_test - args.tinit )
 
     for t in range(args.tinit + T_val, T_val + T_test):
         if args.model == 'A3TGCN':
             y_true = y_true.squeeze(1)
 
+        # global sample cov
         predcal, YCal = y_pred[t-args.tinit:t], y_true[t - args.tinit:t]  # calibration set y_pred 500，k，5，1 ytrue: 500，5，1
-        # predcal, YCal = y_pred[:t], y_true[ :t]
-
-        eps=predcal-YCal
+        eps = predcal - YCal
         # print(predcal.shape, 'YCal', YCal.shape,'eps',eps.shape)
-
         eps_res = eps.view(-1, num_node).T
         # print('eps_res: ', eps_res.shape, 'y_true',y_true.shape)
         mean = torch.mean(eps_res, dim=1, keepdim=True)  # 均值形状为 (1, 5)
-
         eps_centered= (eps_res-mean).to(args.device)#500*K，5
-        # print('eps_centered', eps_centered.shape)
-
-
-        dataset = args.dataset
-
-        ### ###
-        # if t == args.tinit + T_val :
         cov_sample = (eps_centered @ eps_centered.T) / (eps_centered.shape[0] - 1)
 
-        # print('cov_sample', cov_sample.shape)
 
-        dist_matrix = args.D
-        C_empirical = cov_sample.cpu().numpy()
-        # print(C_empirical)
+        # def get_local_ellipsoid(self):
+        #     if self.use_local_ellipsoid and self.get_test_et:
+        #         idx = self.local_ellipsoid_idx
+        #         X_prev = np.vstack([self.X_train[idx:], self.X_predict[:idx]])
+        #         max_past = min(1000, len(X_prev))
+        #         X_prev = X_prev[-max_past:]
+        #         n_neighbors = int(0.1 * max_past)
+        #         knn = NearestNeighbors(n_neighbors=n_neighbors).fit(X_prev)
+        #         neighbors = knn.kneighbors(self.X_predict[idx].reshape(1, -1), return_distance=False).reshape(-1)
+        #         Cov_neighbor = np.cov(self.Ensemble_online_resid[idx:][neighbors].T)
+        #         lamb = 0.95
+        #         local_cov = lamb * Cov_neighbor + (1 - lamb) * self.global_cov
+        #         cov_now, inv_cov_now = self.get_rank_approx(local_cov)
+        #         self.cov_matrix_ls.append(cov_now)
+        #         self.local_ellipsoid_idx += 1
+        #         if self.local_ellipsoid_idx % 25 == 0:
+        #             print(X_prev.shape)
+        #             print(f'Local Ellipsoid {self.local_ellipsoid_idx} computed')
+        #     return inv_cov_now
 
-        if args.weight_type == 'fixed':
-            weights = [1 for _ in range(args.num_nodes)]
-            #weights = [1, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.4, 0.4, 0.4, 0.4]
-            initial_guess = [1.0, 1.0]
-            result = least_squares(opt_objective, initial_guess,
-                                   args=(C_empirical, dist_matrix, args.num_nodes, weights, dataset),
-                                   bounds=(1e-5, 1e5))
-            estimated_beta, estimated_phi = result.x
-        elif args.weight_type == 'estimation':
-            initial_guess = [1.0] * (args.num_nodes + 2)
-            result = least_squares(opt_objective_weights, initial_guess,
-                                   args=(C_empirical, dist_matrix, args.num_nodes, dataset),
-                                   bounds=(1e-5, 1e5))
-            estimated_beta, estimated_phi = result.x[0], result.x[1]
-            weights = result.x[1:]
-        elif args.weight_type == 'offline':
-            if t == args.tinit + T_val :
+
+        # print('cov_spatial:', cov_spatial)
+        # print('estimated_beta', estimated_beta, 'estimated_phi',estimated_phi)
+        # print('cov_sample', cov_sample, 'cov_spatial', cov_spatial)
+        if args.Cov_type == 'ellip' and args.lmbd > 0:
+
+            dataset = args.dataset
+            dist_matrix = args.D
+            C_empirical = cov_sample.cpu().numpy()
+
+            if args.weight_type == 'fixed':
                 weights = [1 for _ in range(args.num_nodes)]
+                # weights = [1, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.4, 0.4, 0.4, 0.4]
                 initial_guess = [1.0, 1.0]
                 result = least_squares(opt_objective, initial_guess,
                                        args=(C_empirical, dist_matrix, args.num_nodes, weights, dataset),
                                        bounds=(1e-5, 1e5))
                 estimated_beta, estimated_phi = result.x
-        else: # 'history'
-            his_y = YCal.squeeze(1).squeeze(-1)
-            # print(his_y.shape)
-            his_mean = torch.mean(his_y, axis = 0)
-            # print(his_mean[0].item() )
-            weights = his_mean
-            w1, w2 , w3 = his_mean[1].item(), his_mean[6].item(), his_mean[0].item()
-            weights[0] = 1.0
-            weights[8:] *= 1 / w3
-            # print( w1, w2 , w3 )
-            weights[1:8] *= 1 / (w1+w2)
+            elif args.weight_type == 'estimation':
+                initial_guess = [1.0] * (args.num_nodes + 2)
+                result = least_squares(opt_objective_weights, initial_guess,
+                                       args=(C_empirical, dist_matrix, args.num_nodes, dataset),
+                                       bounds=(1e-5, 1e5))
+                estimated_beta, estimated_phi = result.x[0], result.x[1]
+                weights = result.x[1:]
+            elif args.weight_type == 'offline':
+                if t == args.tinit + T_val:
+                    weights = [1 for _ in range(args.num_nodes)]
+                    initial_guess = [1.0, 1.0]
+                    result = least_squares(opt_objective, initial_guess,
+                                           args=(C_empirical, dist_matrix, args.num_nodes, weights, dataset),
+                                           bounds=(1e-5, 1e5))
+                    estimated_beta, estimated_phi = result.x
+            else:  # 'history'
+                his_y = YCal.squeeze(1).squeeze(-1)
+                # print(his_y.shape)
+                his_mean = torch.mean(his_y, axis=0)
+                # print(his_mean[0].item() )
+                weights = his_mean
+                w1, w2, w3 = his_mean[1].item(), his_mean[6].item(), his_mean[0].item()
+                weights[0] = 1.0
+                weights[8:] *= 1 / w3
+                # print( w1, w2 , w3 )
+                weights[1:8] *= 1 / (w1 + w2)
 
-            # print('weights', weights )
+                # print('weights', weights )
 
-            initial_guess = [1.0,10]
-            result = least_squares(opt_objective, initial_guess,
-                                   args=(C_empirical, dist_matrix, args.num_nodes, weights, dataset),
-                                   bounds=(1e-5, np.inf))
-            # print(C_empirical)
-            estimated_beta, estimated_phi = result.x
-        # estimated_paras = estimated_beta, estimated_phi
+                initial_guess = [1.0, 10]
+                result = least_squares(opt_objective, initial_guess,
+                                       args=(C_empirical, dist_matrix, args.num_nodes, weights, dataset),
+                                       bounds=(1e-5, np.inf))
+                # print(C_empirical)
+                estimated_beta, estimated_phi = result.x
+            # estimated_paras = estimated_beta, estimated_phi
 
-        cov_spatial = build_spatial_covariance(dataset, estimated_beta, estimated_phi, args.num_nodes, weights,dist_matrix)
-        # print('cov_spatial:', cov_spatial)
-        # print('estimated_beta', estimated_beta, 'estimated_phi',estimated_phi)
-        # print('cov_sample', cov_sample, 'cov_spatial', cov_spatial)
-        if args.Cov_type == 'ellip':
+            cov_spatial = build_spatial_covariance(dataset, estimated_beta, estimated_phi, args.num_nodes, weights,
+                                                   dist_matrix)
+
             cov_spatial = torch.Tensor(cov_spatial)
             cov_sample_inv = torch.linalg.pinv(cov_sample.to(args.device))
             cov_spatial_inv = torch.linalg.pinv(torch.Tensor(cov_spatial).to(args.device))
             cov_inv = (1 - args.lmbd) * cov_sample_inv + args.lmbd * cov_spatial_inv
             cov_matrix = torch.linalg.pinv(cov_inv)
+
+        elif args.Cov_type == 'ellip' and args.lmbd == 0:
+            cov_matrix = cov_sample.to(args.device)
+            cov_inv = torch.linalg.pinv(cov_matrix)
+
+        elif args.Cov_type == "local_ellip":
+
+            max_past = 1000
+            X_prev = x[t-max_past:t].reshape(max_past, -1)
+            X_curr = x[t].flatten()
+            # print( X_prev.shape, X_curr.shape )
+            n_neighbors = int(0.1 * max_past)
+            knn = NearestNeighbors(n_neighbors=n_neighbors).fit(X_prev)
+            neighbors = knn.kneighbors(X_curr.reshape(1, -1), return_distance=False).reshape(-1)
+
+            eps_prev = (y_pred[t - max_past:t] - y_true[t - max_past:t] ).view(-1, num_node)
+            # print(eps_prev.shape) # [1000, 12]
+            Cov_neighbor = np.cov(eps_prev[neighbors].T)
+            lamb = 0.95
+            local_cov = lamb * Cov_neighbor + (1 - lamb) * cov_sample.cpu().numpy()
+            cov_now, inv_cov_now = get_rank_approx(local_cov) # np.linalg.inv
+            cov_matrix, cov_inv = torch.Tensor(cov_now, device = args.device), torch.Tensor(inv_cov_now, device = args.device)
+
         else: #args.Cov_type == 'sphere':
             cov_matrix = torch.eye(args.num_nodes).to(args.device)
             cov_inv = torch.eye(args.num_nodes).to(args.device)
@@ -769,7 +819,7 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
         q_np=q_alpha.cpu().numpy()
         # print('q_alpha', q_alpha)
 
-        if args.Cov_type == 'ellip':
+        if args.Cov_type == 'ellip' or args.Cov_type == 'local_ellip':
             cur_eff = (args.K * ellipsoid_volume(cov_np, q_np)) ** (1 / args.num_nodes)
         else:  # elif: args.Cov_type == 'sphere':
             cur_eff = (args.K * sphere_volume(args.num_nodes, q_alpha.cpu().item())) #** (1 / args.num_nodes)
