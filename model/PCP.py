@@ -590,6 +590,92 @@ def get_rank_approx(A, r = None):
         Ar = A; Ar_pseudo_inverse = np.linalg.inv(A)
     return Ar, Ar_pseudo_inverse
 
+from copula_cp import CopulaCPTS_TimeSeries
+def copula_nonlinear(model, data_loader,alpha,args):
+    # --- Your data loading and pre-processing code ---
+    y_true=[]
+    y_pred=[]
+    x=[]
+    #model.to(args.device)
+    with torch.no_grad():
+            for batch_idx, (data, target) in enumerate(data_loader):
+                data = data[..., :args.input_dim]
+                label = target[..., :args.output_dim]
+                temp=[]
+                for k in range(args.K):
+                    # output = model.predict(data, target, teacher_forcing_ratio=0)
+                    output,_ = model.forward(data)
+                    temp.append(output)
+                temp1=torch.cat(temp,dim=1)
+                y_pred.append(temp1)
+                y_true.append(label)
+                x.append(data)
+    # print('data', data.shape , 'output', output.shape, 'temp1',temp1.shape)
+    x=torch.cat(x,dim=0) #shape[3988,12,5,1]
+    y_pred=torch.cat(y_pred,dim=0) #shape[3988,K,5,1]
+    y_true=torch.cat(y_true,dim=0)#shape[3988,1,5,1]
+
+    if args.scaler:
+        y_pred = args.scaler.inverse_transform(y_pred)
+        y_true = args.scaler.inverse_transform(y_true)
+
+    # Clean up data dimensions for easier handling
+    y_pred_all = y_pred.squeeze(-1)  # Final shape: [num_samples, K, d]
+    y_true_all = y_true.squeeze(1).squeeze(-1)  # Final shape: [num_samples, d]
+    num_nodes = y_true_all.shape[1]
+
+    # Define validation and test set sizes
+    T_val = int(len(y_true_all) * args.val_ratio / (args.val_ratio + args.test_ratio))
+    T_test = int(len(y_true_all) * args.test_ratio / (args.val_ratio + args.test_ratio))
+
+    # --- Main loop for rolling calibration and prediction ---
+    coverages = []
+    interval_sizes = []
+    epsilon = alpha # Example target miscoverage rate
+
+    # Instantiate the conformalizer
+    cpts = CopulaCPTS_TimeSeries()
+
+    print(f"Starting rolling calibration for {T_test} test steps...")
+    # The loop iterates through the indices of the test set
+    for t in range(T_val, T_val + T_test):
+        # Ensure we have enough data for a full calibration window
+        if t < args.tinit:
+            continue
+
+        # 1. Define the rolling calibration window from [t - tinit, t-1]
+        cal_start_idx = t - args.tinit
+        cal_end_idx = t
+        pred_cal = y_pred_all[cal_start_idx:cal_end_idx]
+        true_cal = y_true_all[cal_start_idx:cal_end_idx]
+
+        # 2. Get the prediction radius for the current step
+        # This single call performs the splitting, scoring, and quantile calculation
+        radius = cpts.get_radius(pred_cal, true_cal, epsilon=epsilon)
+
+        # 3. Get the current test point (at time `t`)
+        pred_test = y_pred_all[t]
+        true_test = y_true_all[t]
+
+        # 4. Calculate coverage and interval size for the current test point
+        is_covered = cpts.calculate_coverage(radius, pred_test, true_test)
+        size = cpts.calculate_interval_size(radius)
+
+        if t%50 == 0:
+            print(is_covered, size)
+
+        coverages.append(is_covered)
+        interval_sizes.append(size)
+
+    # --- Report final results ---
+    final_coverage = np.mean(coverages)
+    average_size = np.mean(interval_sizes)
+
+    print(f"\nConformal Prediction Results:")
+    print(f"Target Coverage: {1 - epsilon:.2f}")
+    print(f"Empirical Coverage: {final_coverage:.4f}")
+    print(f"Average Interval Size: {average_size:.4f}")
+
 def PCP_ellip_nonlinear(model, data_loader,alpha,args):
     """
     Use ANY prediction model instead of linear regressor.

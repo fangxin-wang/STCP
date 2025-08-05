@@ -437,6 +437,51 @@ elif args.mode == 'test':
 
     print(f"{args.dataset},{args.syn_seed},{args.tinit}, {args.lmbd}, {args.gamma},{args.Cov_type},{picp_mean}, {eff_mean},  {eff_var}")
 
+
+elif args.mode == 'rebuttal':
+
+    from torch.utils.data import ConcatDataset, DataLoader    # Combine validation and test datasets
+    combined_dataset = ConcatDataset([train_loader.dataset, cal_loader.dataset, test_loader.dataset])
+    combined_data_loader = DataLoader(combined_dataset, batch_size=32, shuffle=False)
+
+    y_pred = []
+    y_true = []
+    # x = []
+
+    model.eval()
+    with torch.no_grad():
+        for batch_idx, (data, target) in enumerate(combined_data_loader):
+            data = data[..., :args.input_dim]
+            label = target[..., :args.output_dim]
+            output, _ = model.forward(data)
+            y_true.append(label)
+            y_pred.append(output)
+            # x.append(data)
+
+    # x = torch.cat(x, dim=0)
+
+    # print(type(y_pred),type(y_true))
+    y_true = torch.cat(y_true, dim=0)
+    y_pred = torch.cat(y_pred, dim=0)
+
+    if args.model == 'A3TGCN':
+        y_true = y_true.squeeze(1)
+
+    if scaler:
+        y_pred = scaler.inverse_transform(y_pred)
+        y_true = scaler.inverse_transform(y_true)
+
+    y_pred = y_pred.squeeze(-1).squeeze(1)
+    y_true = y_true.squeeze(-1).squeeze(1)
+    print(y_pred.shape, y_true.shape)
+
+    torch.save(y_pred, "saved_model/y_pred_G1_AGCRN.pt")
+    torch.save(y_true, "saved_model/y_true_G1_AGCRN.pt")
+
+    print(f"Tensor successfully saved")
+
+
+
 '''
 elif args.mode == 'testgnn':
 
