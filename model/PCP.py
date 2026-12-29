@@ -382,9 +382,9 @@ def square_nonlinear(model, data_loader, alpha, args):
     print('T_val',T_val,'T_test',T_test)
 
     intervals, volumes, coverage = [], [], []
-    print('test:',  T_test - args.tinit )
-
-    for t in range(args.tinit + T_val, T_val + T_test):
+    assert T_val >= args.tinit, 'calibration window must fit in the validation partition'
+    # Evaluate every test point; the first window uses the last tinit validation points.
+    for t in range(T_val, T_val + T_test):
         predcal, YCal = y_pred[t-args.tinit:t], y_true[t - args.tinit:t]
         # calibration set y_pred 500，1，5，1 ytrue: 500，1, 5，1
         eps=predcal-YCal
@@ -719,12 +719,14 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
     # print('T_val',T_val,'T_test',T_test)
 
     alphatlist=[]
-    adaptErrSeq =torch.zeros((T_test - args.tinit))
+    assert T_val >= args.tinit, 'calibration window must fit in the validation partition'
+    adaptErrSeq = torch.zeros(T_test)
     alphat = alpha
     eff_l = []
     # print('test:',  T_test - args.tinit )
 
-    for t in range(args.tinit + T_val, T_val + T_test):
+    # Evaluate every test point; the first window uses the last tinit validation points.
+    for t in range(T_val, T_val + T_test):
         if args.model == 'A3TGCN':
             y_true = y_true.squeeze(1)
 
@@ -785,7 +787,7 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
                 estimated_beta, estimated_phi = result.x[0], result.x[1]
                 weights = result.x[1:]
             elif args.weight_type == 'offline':
-                if t == args.tinit + T_val:
+                if t == T_val:
                     weights = [1 for _ in range(args.num_nodes)]
                     initial_guess = [1.0, 1.0]
                     result = least_squares(opt_objective, initial_guess,
@@ -829,7 +831,7 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
 
         elif args.Cov_type == "local_ellip":
 
-            max_past = 1000
+            max_past = min(1000, t)
             X_prev = x[t-max_past:t].reshape(max_past, -1)
             X_curr = x[t].flatten()
             # print( X_prev.shape, X_curr.shape )
@@ -893,12 +895,12 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
         distances = torch.sqrt(torch.sum(eps_t_centered @ cov_inv * eps_t_centered, dim=1))  # Shape: (K,)
         dist=torch.min(distances)
 
-        adaptErrSeq[t - T_val - args.tinit] = (dist > q_alpha).float() # Coverage error
+        adaptErrSeq[t - T_val] = (dist > q_alpha).float() # Coverage error
         # if (dist > q_alpha).float():
         #     print('Not covered')
         # print('dist', dist, 'q_alpha', q_alpha)
 
-        alphat += args.gamma * (alpha - adaptErrSeq[t - T_val - args.tinit])
+        alphat += args.gamma * (alpha - adaptErrSeq[t - T_val])
         # Store the adaptive alpha at time t
         alphatlist.append(alphat)
         cov_np=cov_matrix.cpu().numpy()
