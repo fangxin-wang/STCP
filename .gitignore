@@ -168,3 +168,6 @@ saved_model/
 result_csv/
 
 results_syn_tailup_gen_seed30.csv
+
+# patches
+0001-Fix-three-evaluation-bugs-in-PCP_ellip_nonlinear-and.patch

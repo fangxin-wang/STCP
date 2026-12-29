@@ -83,7 +83,7 @@ def ellipsoid_volume(covariance_matrix, r):
     num_r = np.sum(eigenvalues > eps)
     #det_sigma = np.prod( eigenvalues[:num_r])
     det_sigma = np.prod( np.sqrt(eigenvalues[:num_r]) )
-    constant_cd = np.pi**(num_r/2) / np.math.gamma(num_r/2 + 1)  # Volume constant for d-dimensional sphere
+    constant_cd = np.pi**(num_r/2) / math.gamma(num_r/2 + 1)  # Volume constant for d-dimensional sphere
     volume = constant_cd * r**num_r * det_sigma #np.sqrt(det_sigma)
     # print( constant_cd, r, num_r, eigenvalues[:num_r], det_sigma)
     return volume
@@ -736,7 +736,7 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
         # print('eps_res: ', eps_res.shape, 'y_true',y_true.shape)
         mean = torch.mean(eps_res, dim=1, keepdim=True)  # 均值形状为 (1, 5)
         eps_centered= (eps_res-mean).to(args.device)#500*K，5
-        cov_sample = (eps_centered @ eps_centered.T) / (eps_centered.shape[0] - 1)
+        cov_sample = (eps_centered @ eps_centered.T) / (eps_centered.shape[1] - 1)  # divide by n_cal*K - 1, not num_node - 1
 
 
         # def get_local_ellipsoid(self):
@@ -883,14 +883,14 @@ def PCP_ellip_nonlinear(model, data_loader,alpha,args):
         # print('q_alpha ', q_alpha)
 
         # Get predictions for the t-th test sample
-        y_pred_t = y_pred[t- T_val].squeeze(-1)  # Shape: (K, 5, 1)
-        y_true_t = y_true[t - T_val].squeeze(-1)  # Shape: (5, 1)
-        eps_t= (y_pred_t-y_true_t).squeeze(0)
-        # print('eps_t', eps_t.shape, 'mean', mean.shape)
-        eps_t_centered=eps_t-mean.squeeze(0)
+        y_pred_t = y_pred[t].squeeze(-1)  # Shape: (K, num_node)
+        y_true_t = y_true[t].squeeze(-1)  # Shape: (1, num_node)
+        eps_t = (y_pred_t - y_true_t).reshape(-1, num_node)  # Shape: (K, num_node)
+        # Center per node with the calibration-set mean (mean has shape (num_node, 1)).
+        eps_t_centered = eps_t - mean.squeeze(-1)[None, :]  # Shape: (K, num_node)
 
-        # Compute conformity for the t-th test sample
-        distances = torch.sqrt(torch.sum(eps_t_centered @ cov_inv * eps_t_centered, dim=1))
+        # Compute conformity for the t-th test sample: one score per sample, min over the K samples
+        distances = torch.sqrt(torch.sum(eps_t_centered @ cov_inv * eps_t_centered, dim=1))  # Shape: (K,)
         dist=torch.min(distances)
 
         adaptErrSeq[t - T_val - args.tinit] = (dist > q_alpha).float() # Coverage error
